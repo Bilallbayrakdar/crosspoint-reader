@@ -20,8 +20,11 @@
 #include "ReaderUtils.h"
 #include "components/HeaderBackTapTarget.h"
 #include "components/UITheme.h"
+#include "fontIds.h"
 #include "util/DictHtmlPages.h"
 #include "util/HtmlToPlainText.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 namespace {
 
@@ -123,10 +126,15 @@ struct DictionaryDefinitionActivity::PlainSelectionLine {
 };
 
 // cppcheck-suppress constParameterReference // the lookup state holds the dictionary by non-const reference
-bool DictionaryDefinitionActivity::enableLookup(Dictionary& dictionary, std::string&& query) {
+bool DictionaryDefinitionActivity::enableLookup(Dictionary& dictionary, std::string&& query,
+                                                std::string activeDictName) {
   lookup = makeUniqueNoThrow<LookupState>(dictionary);
   if (!lookup) LOG_ERR("DICT", "OOM: lookup history (%u bytes)", static_cast<unsigned>(sizeof(LookupState)));
-  if (lookup) lookup->query = std::move(query);
+  if (lookup) {
+    lookup->query = std::move(query);
+    lookup->activeDictName = activeDictName.empty() ? std::string(SETTINGS.dictionaryName) : std::move(activeDictName);
+    DictionaryRegistry::discover(lookup->dictionaries);
+  }
   return lookup != nullptr;
 }
 
@@ -157,7 +165,11 @@ void DictionaryDefinitionActivity::onExit() {
   }
 }
 
-DictionaryDefinitionActivity::BodyArea DictionaryDefinitionActivity::bodyArea() const {
+int DictionaryDefinitionActivity::tabBarHeight() const {
+  return (lookup && lookup->dictionaries.size() > 1) ? 36 : 0;
+}
+
+Rect DictionaryDefinitionActivity::tabBarRect() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto orientation = renderer.getOrientation();
   const bool isLandscape = orientation == GfxRenderer::Orientation::LandscapeClockwise ||
@@ -172,10 +184,112 @@ DictionaryDefinitionActivity::BodyArea DictionaryDefinitionActivity::bodyArea() 
       std::max(right, orientation == GfxRenderer::Orientation::LandscapeCounterClockwise ? hintGutterWidth : 0);
   const int x = contentLeft + metrics.contentSidePadding;
   const int y = std::max(top, isInverted ? metrics.buttonHintsHeight : 0) + metrics.topPadding + metrics.headerHeight +
-                metrics.verticalSpacing;
+                metrics.verticalSpacing / 2;
+  const int w = renderer.getScreenWidth() - contentLeft - contentRight - 2 * metrics.contentSidePadding;
+  return Rect{x, y, w, tabBarHeight()};
+}
+
+DictionaryDefinitionActivity::BodyArea DictionaryDefinitionActivity::bodyArea() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const auto orientation = renderer.getOrientation();
+  const bool isLandscape = orientation == GfxRenderer::Orientation::LandscapeClockwise ||
+                           orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
+  const bool isInverted = orientation == GfxRenderer::Orientation::PortraitInverted;
+  const int hintGutterWidth = isLandscape ? metrics.sideButtonHintsWidth : 0;
+  int top, right, bottom, left;
+  renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
+  const int contentLeft =
+      std::max(left, orientation == GfxRenderer::Orientation::LandscapeClockwise ? hintGutterWidth : 0);
+  const int contentRight =
+      std::max(right, orientation == GfxRenderer::Orientation::LandscapeCounterClockwise ? hintGutterWidth : 0);
+  const int x = contentLeft + metrics.contentSidePadding;
+  const int tabH = tabBarHeight();
+  const int y = std::max(top, isInverted ? metrics.buttonHintsHeight : 0) + metrics.topPadding + metrics.headerHeight +
+                metrics.verticalSpacing + (tabH > 0 ? tabH + 4 : 0);
   const int bottomArea = std::max(bottom, metrics.buttonHintsHeight) + metrics.verticalSpacing;
   return {x, y, renderer.getScreenWidth() - contentLeft - contentRight - 2 * metrics.contentSidePadding,
           renderer.getScreenHeight() - y - bottomArea};
+}
+
+void DictionaryDefinitionActivity::drawDictTabs() const {
+  if (!lookup || lookup->dictionaries.size() <= 1) return;
+  const Rect bar = tabBarRect();
+  const size_t n = lookup->dictionaries.size();
+  const int gap = 6;
+  const int tabW = (bar.width - gap * static_cast<int>(n - 1)) / static_cast<int>(n);
+  if (tabW <= 0) return;
+  const int textH = renderer.getLineHeight(UI_10_FONT_ID);
+  for (size_t i = 0; i < n; ++i) {
+    const int tx = bar.x + static_cast<int>(i) * (tabW + gap);
+    const bool active = lookup->dictionaries[i].name == lookup->activeDictName;
+    if (active) {
+      renderer.fillRect(tx, bar.y, tabW, bar.height, true);
+    } else {
+      renderer.drawRect(tx, bar.y, tabW, bar.height, true);
+    }
+    const std::string label =
+        renderer.truncatedText(UI_10_FONT_ID, lookup->dictionaries[i].name.c_str(), tabW - 8);
+    const int tw = renderer.getTextWidth(UI_10_FONT_ID, label.c_str());
+    const int textX = tx + std::max(4, (tabW - tw) / 2);
+    const int textY = bar.y + std::max(0, (bar.height - textH) / 2);
+    renderer.drawText(UI_10_FONT_ID, textX, textY, label.c_str(), !active);
+  }
+}
+
+void DictionaryDefinitionActivity::switchDictionary(const size_t index) {
+  if (!lookup || index >= lookup->dictionaries.size()) return;
+  const std::string& targetName = lookup->dictionaries[index].name;
+  if (targetName == lookup->activeDictName) return;
+
+  {
+    RenderLock lock;
+    message = StrId::STR_DICT_LOOKING_UP;
+    messageVisible = true;
+  }
+  requestUpdateAndWait();
+
+  if (!lookup->dictionary.open(targetName.c_str())) {
+    showMessage(StrId::STR_DICT_ERROR);
+    return;
+  }
+  if (lookup->dictionary.needsIndex()) {
+    {
+      RenderLock lock;
+      message = StrId::STR_DICT_INDEXING;
+      messageVisible = true;
+    }
+    requestUpdateAndWait();
+    Dictionary::IndexResult idxRes = Dictionary::IndexResult::Ok;
+    if (!lookup->dictionary.buildIndex([](void*) { vTaskDelay(1); }, nullptr, &idxRes)) {
+      showMessage(idxRes == Dictionary::IndexResult::LowMemory ? StrId::STR_DICT_LOW_MEMORY
+                                                               : StrId::STR_DICT_READ_FAILED);
+      return;
+    }
+  }
+
+  lookup->activeDictName = targetName;
+  strncpy(SETTINGS.dictionaryName, targetName.c_str(), sizeof(SETTINGS.dictionaryName) - 1);
+  SETTINGS.dictionaryName[sizeof(SETTINGS.dictionaryName) - 1] = '\0';
+  SETTINGS.saveToFile();
+
+  RenderLock lock;
+  messageVisible = false;
+  content.releasePayload();
+  htmlDefinition = lookup->dictionary.definitionsAreHtml();
+
+  Definition next;
+  Dictionary::LookupResult result = Dictionary::LookupResult::NotFound;
+  const bool found = lookup->dictionary.lookup(lookup->query.c_str(), next.text, next.headword, &result);
+  if (found && prepareDefinition(next)) {
+    content = std::move(next);
+  } else {
+    next.headword = lookup->query;
+    next.text = found ? I18N.get(StrId::STR_DICT_LOW_MEMORY) : I18N.get(StrId::STR_DICT_NOT_FOUND);
+    htmlDefinition = false;
+    wrapText(next);
+    content = std::move(next);
+  }
+  requestUpdate();
 }
 
 // Styled path: lay the HTML definition out through the EPUB chapter parser
@@ -631,6 +745,27 @@ void DictionaryDefinitionActivity::loop() {
     return;
   }
 
+  if (lookup && lookup->dictionaries.size() > 1) {
+    int tx = 0;
+    int ty = 0;
+    if (mappedInput.wasScreenTapped(tx, ty)) {
+      const Rect bar = tabBarRect();
+      if (tx >= bar.x && tx < bar.x + bar.width && ty >= bar.y && ty < bar.y + bar.height) {
+        const size_t n = lookup->dictionaries.size();
+        const int gap = 6;
+        const int tabW = (bar.width - gap * static_cast<int>(n - 1)) / static_cast<int>(n);
+        if (tabW > 0) {
+          const size_t idx = static_cast<size_t>((tx - bar.x) / (tabW + gap));
+          if (idx < n) {
+            haptic_feedback::touchAction();
+            switchDictionary(idx);
+            return;
+          }
+        }
+      }
+    }
+  }
+
   // Page navigation must keep polling input while the render task refreshes the display.
   auto currentPage = std::atomic_ref(content.currentPage);
   // Definitions have no reader menu, so center taps remain page turns.
@@ -720,6 +855,7 @@ void DictionaryDefinitionActivity::render(RenderLock&&) {
   }
   GUI.drawHeader(renderer, Rect{contentX, contentY + metrics.topPadding, contentWidth, metrics.headerHeight},
                  content.headword.c_str(), counter[0] ? counter : nullptr);
+  drawDictTabs();
 
   // Body: two-pass draw inside a prewarm scope (same pattern as the reader's
   // renderContents) so SD-card font glyphs load from SD in one batch instead

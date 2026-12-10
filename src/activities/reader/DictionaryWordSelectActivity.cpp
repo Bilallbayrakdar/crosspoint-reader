@@ -9,6 +9,7 @@
 #include "CrossPointSettings.h"
 #include "DictionaryDefinitionActivity.h"
 #include "components/UITheme.h"
+#include "util/DictionaryRegistry.h"
 
 namespace {
 
@@ -33,31 +34,43 @@ void DictionaryWordSelectActivity::performLookup() {
     popupMsg = StrId::STR_DICT_LOOKING_UP;
     popup = Popup::Busy;
   }
-  if (!dictOpenAttempted) {
-    dictOpenAttempted = true;
-    dictOpenOk = dict.open(SETTINGS.dictionaryName);
-    // needsIndex() opens and validates the .qidx sidecar, so ask it once per
-    // open rather than once per word: the answer only changes when we build
-    // the sidecar ourselves, which is handled below.
-    dictNeedsIndex = dictOpenOk && dict.needsIndex();
-  }
-  {
-    RenderLock lock;
-    popupMsg = dictNeedsIndex ? StrId::STR_DICT_INDEXING : StrId::STR_DICT_LOOKING_UP;
-  }
-  requestUpdateAndWait();  // paint the page + busy popup before blocking on SD
 
-  bool ok = dictOpenOk;
+  std::vector<DictionaryEntry> installed;
+  DictionaryRegistry::discover(installed);
+  std::vector<std::string> order;
+  if (SETTINGS.dictionaryName[0] != '\0') order.emplace_back(SETTINGS.dictionaryName);
+  for (const auto& e : installed) {
+    if (e.name != SETTINGS.dictionaryName) order.push_back(e.name);
+  }
+
+  bool ok = false;
+  bool found = false;
   Dictionary::IndexResult indexResult = Dictionary::IndexResult::Ok;
-  if (ok && dictNeedsIndex) {
-    ok = dict.buildIndex(&indexBuildYield, nullptr, &indexResult);
-    dictNeedsIndex = !ok;  // a successful build leaves the sidecar fresh; a failed one retries
-  }
-
+  Dictionary::LookupResult result = Dictionary::LookupResult::NotFound;
   std::string definition;
   std::string headword;
-  Dictionary::LookupResult result = Dictionary::LookupResult::NotFound;
-  const bool found = ok && dict.lookup(lookupText.c_str(), definition, headword, &result);
+  std::string activeDictName;
+
+  for (size_t i = 0; i < order.size(); ++i) {
+    if (!dict.open(order[i].c_str())) continue;
+    const bool needsIdx = dict.needsIndex();
+    if (i == 0 || needsIdx) {
+      {
+        RenderLock lock;
+        popupMsg = needsIdx ? StrId::STR_DICT_INDEXING : StrId::STR_DICT_LOOKING_UP;
+      }
+      requestUpdateAndWait();
+    }
+    if (needsIdx && !dict.buildIndex(&indexBuildYield, nullptr, &indexResult)) continue;
+    ok = true;
+    result = Dictionary::LookupResult::NotFound;
+    if (dict.lookup(lookupText.c_str(), definition, headword, &result)) {
+      found = true;
+      activeDictName = order[i];
+      break;
+    }
+    if (result != Dictionary::LookupResult::NotFound) break;
+  }
 
   if (found) {
     {
@@ -71,7 +84,7 @@ void DictionaryWordSelectActivity::performLookup() {
     }
     auto activity = makeUniqueNoThrow<DictionaryDefinitionActivity>(renderer, mappedInput, std::move(headword),
                                                                     std::move(definition), dict.definitionsAreHtml());
-    if (!activity || !activity->enableLookup(dict, std::move(lookupText))) {
+    if (!activity || !activity->enableLookup(dict, std::move(lookupText), std::move(activeDictName))) {
       LOG_ERR("DICT", "OOM: definition activity");
       popup = Popup::Error;
       popupMsg = StrId::STR_DICT_LOW_MEMORY;

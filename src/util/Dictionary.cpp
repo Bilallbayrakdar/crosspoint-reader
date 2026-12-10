@@ -865,7 +865,11 @@ std::string Dictionary::lowerCased(const std::string& word) {
   std::string out;
   out.reserve(word.size());
   const auto* p = reinterpret_cast<const unsigned char*>(word.c_str());
-  while (*p) utf8AppendCodepoint(utf8ToLower(utf8NextCodepoint(&p)), out);
+  while (*p) {
+    const uint32_t cp = utf8NextCodepoint(&p);
+    // Turkish dotted capital İ (U+0130) lowercases to ASCII 'i'.
+    utf8AppendCodepoint(cp == 0x0130 ? static_cast<uint32_t>('i') : utf8ToLower(cp), out);
+  }
   return out;
 }
 
@@ -951,6 +955,34 @@ bool Dictionary::lookup(const char* word, std::string& definitionOut, std::strin
             groupFromSynonyms = true;
             matchedHeadwordOut = lowered;
           }
+        }
+      }
+    }
+
+    // Turkish uppercase ASCII 'I' lowercases to dotless 'ı' (U+0131), whereas
+    // cleanWord() folded it to 'i'. Retry with 'ı' when the raw input had 'I'.
+    if (group.empty() && !group.lowMemory() && word != nullptr && strchr(word, 'I') != nullptr) {
+      std::string trWord;
+      trWord.reserve(cleaned.size() + 4);
+      for (const char c : cleaned) {
+        if (c == 'i')
+          trWord.append("\xC4\xB1", 2);
+        else
+          trWord.push_back(c);
+      }
+      const std::string trLower = lowerCased(trWord);
+      bool trErr = false;
+      locateAll(session, trLower.c_str(), group, &trErr);
+      searchFailed = searchFailed || trErr;
+      if (!group.empty() && !group.lowMemory()) {
+        matchedHeadwordOut = group.front().headword.get();
+      } else if (group.empty() && !group.lowMemory() && hasSyn) {
+        bool synErr = false;
+        locateSynonyms(session, trLower.c_str(), group, &synErr);
+        searchFailed = searchFailed || synErr;
+        if (!group.empty() && !group.lowMemory()) {
+          groupFromSynonyms = true;
+          matchedHeadwordOut = trLower;
         }
       }
     }

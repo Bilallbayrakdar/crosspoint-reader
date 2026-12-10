@@ -13,6 +13,9 @@
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 #include "util/Dictionary.h"
+#include "util/DictionaryRegistry.h"
+
+struct Rect;
 
 // Paged viewer for one dictionary definition. HTML definitions are laid out
 // through the EPUB chapter parser into styled Pages; anything else (plain
@@ -26,7 +29,7 @@ class DictionaryDefinitionActivity final : public Activity {
         content{.headword = std::move(headword), .text = std::move(definition)},
         htmlDefinition(htmlDefinition) {}
 
-  bool enableLookup(Dictionary& dictionary, std::string&& query);
+  bool enableLookup(Dictionary& dictionary, std::string&& query, std::string activeDictName = {});
 
   void onEnter() override;
   void onExit() override;
@@ -89,7 +92,14 @@ class DictionaryDefinitionActivity final : public Activity {
     std::string query;
     std::string pendingWord;
     std::vector<std::unique_ptr<Page>> selectionPages;
+    std::vector<DictionaryEntry> dictionaries;
+    std::string activeDictName;
   };
+
+  int tabBarHeight() const;
+  Rect tabBarRect() const;
+  void drawDictTabs() const;
+  void switchDictionary(size_t index);
 
   bool prepareDefinition(Definition& next, bool forcePlain = false);
   bool layoutHtmlPages(Definition& next);
@@ -105,7 +115,7 @@ class DictionaryDefinitionActivity final : public Activity {
   void showMessage(StrId message);
 
   Definition content;
-  const bool htmlDefinition;
+  bool htmlDefinition;
   std::unique_ptr<LookupState> lookup;
   StrId message = StrId::STR_DICT_NOT_FOUND;
   unsigned long messageTime = 0;
