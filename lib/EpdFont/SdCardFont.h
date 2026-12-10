@@ -383,7 +383,7 @@ class SdCardFont {
   static const EpdGlyph* onGlyphMiss(void* ctx, uint32_t codepoint);
 
   // Static callback for EpdFontData::shapeHandler (per-style via OverflowContext).
-  static bool onShape(void* ctx, const char* utf8, std::string* out);
+  static bool onShape(void* ctx, const char* utf8, std::string* out, bool rtl);
   // ComplexShaper::BlobLoader: maps or reads this style's layout font.
   static bool loadShapingBlob(void* ctx, ComplexShaper::Blob* out);
   // Reads and validates the shaping section header of style `styleIdx`.

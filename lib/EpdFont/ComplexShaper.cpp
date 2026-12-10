@@ -299,28 +299,42 @@ void cacheForget(const ComplexShaper* owner) {
 
 // --- Runs -------------------------------------------------------------------
 
+constexpr size_t kArabicScriptIndex = indic::SCRIPT_COUNT;
+constexpr size_t kTotalScriptCount = indic::SCRIPT_COUNT + 1;
+constexpr size_t kNoScript = SIZE_MAX;
+
 // One script's text plus the shared codepoints around it, ending at `end`.
-// `script` is nullptr for shared codepoints alone.
+// `scriptIdx` is kNoScript for shared codepoints alone.
 struct Run {
   const unsigned char* end;
-  const indic::ScriptInfo* script;
+  size_t scriptIdx;
 };
 
-// The run starting at `p`; `end == p` when `p` is not Indic.
+// The run starting at `p`; `end == p` when `p` is neither Indic nor Arabic.
 Run scanRun(const unsigned char* p) {
-  const indic::ScriptInfo* script = nullptr;
+  size_t scriptIdx = kNoScript;
   while (*p) {
     const unsigned char* next = p;
     const uint32_t cp = utf8NextCodepoint(&next);
-    const indic::ScriptInfo* cpScript = indic::scriptOf(cp);
-    if (cpScript == nullptr && !indic::isShared(cp)) break;
-    if (cpScript != nullptr) {
-      if (script != nullptr && cpScript != script) break;
-      script = cpScript;
+    size_t cpIdx = kNoScript;
+    bool shared = false;
+    if (arabic::isArabic(cp)) {
+      cpIdx = kArabicScriptIndex;
+    } else if (const indic::ScriptInfo* s = indic::scriptOf(cp)) {
+      cpIdx = indic::indexOf(*s);
+    } else if (cp == indic::ZWNJ || cp == indic::ZWJ || cp == indic::DOTTED_CIRCLE) {
+      shared = true;
+    } else if (scriptIdx != kArabicScriptIndex && indic::isShared(cp)) {
+      shared = true;
+    }
+    if (cpIdx == kNoScript && !shared) break;
+    if (cpIdx != kNoScript) {
+      if (scriptIdx != kNoScript && cpIdx != scriptIdx) break;
+      scriptIdx = cpIdx;
     }
     p = next;
   }
-  return Run{p, script};
+  return Run{p, scriptIdx};
 }
 
 // 26.6 -> whole pixels, rounding half away from zero.
@@ -360,7 +374,7 @@ struct SharedFace {
   ot::Face face;
   // Fills a plan for this face: read from the font (blobs) or built (tables).
   bool (*makePlan)(ot::Plan& plan, const ot::Face& face, ot::Script script, const uint32_t* languageTags);
-  ot::Plan* plans[indic::SCRIPT_COUNT];  // made on demand in the document language
+  ot::Plan* plans[kTotalScriptCount];  // made on demand in the document language
   uint16_t users;
   SharedFace* next;
 };
@@ -507,8 +521,8 @@ bool filtersFit(const size_t bytes) {
          (ESP.getFreeHeap() >= bytes + kPlanReserve + bytes / 4 && ESP.getMaxAllocHeap() >= bytes + bytes / 4);
 }
 
-const ot::Plan* planFor(SharedFace* shared, const indic::ScriptInfo& script) {
-  ot::Plan*& plan = shared->plans[indic::indexOf(script)];
+const ot::Plan* planFor(SharedFace* shared, const size_t scriptIdx) {
+  ot::Plan*& plan = shared->plans[scriptIdx];
   if (plan != nullptr) return plan;
   ot::setHeapCheck(filtersFit);
   if (kPlanReserve != 0 && ESP.getFreeHeap() < kPlanReserve) {
@@ -520,7 +534,7 @@ const ot::Plan* planFor(SharedFace* shared, const indic::ScriptInfo& script) {
     gFailures++;
     return nullptr;
   }
-  if (!shared->makePlan(*plan, shared->face, static_cast<ot::Script>(indic::indexOf(script)), gLanguageTags)) {
+  if (!shared->makePlan(*plan, shared->face, static_cast<ot::Script>(scriptIdx), gLanguageTags)) {
     delete plan;
     plan = nullptr;
     gFailures++;
@@ -664,20 +678,23 @@ void ComplexShaper::releaseEveryFaceLocked() {
   for (ComplexShaper* shaper = gShapers; shaper != nullptr; shaper = shaper->next_) shaper->releaseLocked();
 }
 
-ComplexShaper::Coverage ComplexShaper::coverage(const indic::ScriptInfo& script) {
-  const auto bit = static_cast<uint16_t>(1u << indic::indexOf(script));
+ComplexShaper::Coverage ComplexShaper::coverage(const size_t scriptIdx) {
+  const auto bit = static_cast<uint16_t>(1u << scriptIdx);
   if ((coverageChecked_ & bit) == 0) {
     if (!ensureFaceMakingRoom()) return Coverage::Unknown;
     uint32_t glyph = 0;
-    if (face_->face.nominalGlyph(script.probe, &glyph)) coverageMask_ |= bit;
+    const bool has = scriptIdx == kArabicScriptIndex
+                         ? (face_->face.nominalGlyph(arabic::PROBE, &glyph) && !face_->face.layout(ot::GSUB).empty())
+                         : face_->face.nominalGlyph(indic::SCRIPTS[scriptIdx].probe, &glyph);
+    if (has) coverageMask_ |= bit;
     coverageChecked_ |= bit;
   }
   return (coverageMask_ & bit) != 0 ? Coverage::Covered : Coverage::NotCovered;
 }
 
-bool ComplexShaper::appendShapedRun(const char* run, const size_t length, const indic::ScriptInfo& script,
+bool ComplexShaper::appendShapedRun(const char* run, const size_t length, const size_t scriptIdx, const bool rtl,
                                     std::string& out) {
-  const uint32_t hash = fnv1a::hash(run, length);
+  const uint32_t hash = fnv1a::hash(run, length) ^ (rtl ? 0x9E3779B9u : 0u);
   if (const CacheSlot* hit = memoFind(this, scale26_6_, hash, run, length)) {
     out.append(reinterpret_cast<const char*>(gMemoArena + hit->offset + hit->inLength), hit->outLength);
     gReusedRuns++;
@@ -691,7 +708,7 @@ bool ComplexShaper::appendShapedRun(const char* run, const size_t length, const 
   }
 
   if (!ensureFaceMakingRoom()) return false;
-  const ot::Plan* plan = planFor(face_, script);
+  const ot::Plan* plan = planFor(face_, scriptIdx);
   if (plan == nullptr) return false;
   if (gBuffer == nullptr) {
     gBuffer = new (std::nothrow) ot::Buffer();
@@ -735,7 +752,7 @@ bool ComplexShaper::appendShapedRun(const char* run, const size_t length, const 
   const size_t start = out.size();
   const auto count = static_cast<unsigned>(codepoints.size());
   gShapedRuns++;
-  if (ot::shape(face_->face, scale, *plan, codepoints.data(), count, buffer)) {
+  if (ot::shape(face_->face, scale, *plan, codepoints.data(), count, buffer, {}, rtl)) {
     appendGlyphs();
     cacheStore(this, scale26_6_, hash, run, length, out.data() + start, out.size() - start);
   } else {
@@ -750,7 +767,7 @@ bool ComplexShaper::appendShapedRun(const char* run, const size_t length, const 
     // not fit, with one codepoint on either side, before, after, then none.
     // The cache does not keep the pieces, so the word shapes whole once
     // memory is back.
-    if (!buffer.successful) return false;
+    if (!buffer.successful || rtl) return false;
     const auto breakAt = [&](const unsigned i) {
       return i == 0 || i == count || indic::syllableBreakAllowed(codepoints[i - 1], codepoints[i]);
     };
@@ -799,21 +816,21 @@ bool ComplexShaper::appendShapedRun(const char* run, const size_t length, const 
   return true;
 }
 
-bool ComplexShaper::shape(const char* utf8, std::string& out) {
+bool ComplexShaper::shape(const char* utf8, std::string& out, const bool rtl) {
   if (!containsComplexScript(utf8)) return false;
   std::lock_guard<std::recursive_mutex> lock(shaperMutex());
   if (unusable_ || !hasSource() || scale26_6_ == 0) return false;
-  if (gMemoDepth == 0) return shapeRuns(utf8, out);
+  if (gMemoDepth == 0) return shapeRuns(utf8, out, rtl);
 
   const size_t length = strlen(utf8);
-  const uint32_t hash = fnv1a::hash(utf8, length);
+  const uint32_t hash = fnv1a::hash(utf8, length) ^ (rtl ? 0x9E3779B9u : 0u);
   if (memoFind(this, scale26_6_, hash, utf8, length, /*failed=*/true) != nullptr) return false;
-  if (shapeRuns(utf8, out)) return true;
+  if (shapeRuns(utf8, out, rtl)) return true;
   memoStore(this, scale26_6_, hash, utf8, length, "", 0);
   return false;
 }
 
-bool ComplexShaper::shapeRuns(const char* utf8, std::string& out) {
+bool ComplexShaper::shapeRuns(const char* utf8, std::string& out, const bool rtl) {
   out.clear();
   out.reserve(strlen(utf8) * 4);
   bool shapedAny = false;
@@ -833,13 +850,13 @@ bool ComplexShaper::shapeRuns(const char* utf8, std::string& out) {
 
     // Shared codepoints alone (a lone danda) and scripts the layout tables do
     // not cover stay text, drawn glyph by glyph like any unshaped string.
-    const Coverage covered = run.script != nullptr ? coverage(*run.script) : Coverage::NotCovered;
+    const Coverage covered = run.scriptIdx != kNoScript ? coverage(run.scriptIdx) : Coverage::NotCovered;
     if (covered == Coverage::Unknown) return false;
     if (covered == Coverage::NotCovered) {
       out.append(runText, length);
       continue;
     }
-    if (!appendShapedRun(runText, length, *run.script, out)) return false;
+    if (!appendShapedRun(runText, length, run.scriptIdx, rtl && run.scriptIdx == kArabicScriptIndex, out)) return false;
     shapedAny = true;
   }
   return shapedAny;

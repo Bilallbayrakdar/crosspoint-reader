@@ -169,6 +169,7 @@ struct Buffer {
   bool hasDefaultIgnorables = false;
   bool hasBrokenSyllable = false;
   bool hasGposAttachment = false;
+  bool rtl = false;
   // Every glyph ID the buffer holds or has held since the last refresh, so
   // lookups that cannot start at any of them are skipped outright.
   Digest digest;

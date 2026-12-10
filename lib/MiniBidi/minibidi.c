@@ -889,8 +889,10 @@ int do_bidi(bool autodir, int paragraphLevel, bidi_char* line, int count) {
   }
 
   /* ── L4: mirror characters in RTL runs (while still in logical order, before L2 reorders line[]) ── */
-  for (i = 0; i < count; i++)
+  for (i = 0; i < count; i++) {
+    line[i].level = levels[i];
     if (levels[i] & 1) line[i].wc = mirror(line[i].wc);
+  }
 
   /* ── L2: reverse from highest level down to lowest odd ── */
   uchar max_level = (uchar)paragraphLevel, min_odd = 255;

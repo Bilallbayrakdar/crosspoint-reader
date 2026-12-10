@@ -90,11 +90,13 @@ void position(const Face& face, const Scale& scale, const Plan& plan, Buffer& bu
   const unsigned len = buffer.len();
   buffer.pos.assign(len, GlyphPosition{});
   for (unsigned i = 0; i < len; i++) buffer.pos[i].xAdvance = scale.emScaleX(face.advance(buffer.info[i].codepoint));
-  // USE zeroes mark advances before GPOS, the default shaper after it.
+  // USE zeroes mark advances before GPOS, the default and Arabic shapers after it.
   const bool adjustOffsets = plan.adjustMarkPositioningWhenZeroing;
   if (plan.zeroMarks && plan.shaper == ShaperKind::Use) zeroMarkWidths(buffer, adjustOffsets);
   if (plan.applyGpos) applyTable(face, scale, plan, buffer, GPOS);
-  if (plan.zeroMarks && plan.shaper == ShaperKind::Default) zeroMarkWidths(buffer, adjustOffsets);
+  if (plan.zeroMarks && (plan.shaper == ShaperKind::Default || plan.shaper == ShaperKind::Arabic)) {
+    zeroMarkWidths(buffer, adjustOffsets);
+  }
   if (buffer.hasDefaultIgnorables) {
     for (unsigned i = 0; i < len; i++) {
       if (buffer.info[i].isDefaultIgnorable()) {
@@ -102,6 +104,11 @@ void position(const Face& face, const Scale& scale, const Plan& plan, Buffer& bu
         buffer.pos[i].xOffset = 0;
       }
     }
+  }
+  if (buffer.rtl) {
+    std::reverse(buffer.info.begin(), buffer.info.end());
+    std::reverse(buffer.pos.begin(), buffer.pos.end());
+    for (GlyphPosition& p : buffer.pos) p.attachChain = static_cast<int16_t>(-p.attachChain);
   }
   propagateAttachmentOffsets(buffer);
 }
@@ -169,9 +176,10 @@ void insertDottedCircles(const Face& face, Buffer& buffer, const uint8_t brokenS
 }
 
 bool shape(const Face& face, const Scale& scale, const Plan& plan, const uint32_t* codepoints, const unsigned count,
-           Buffer& buffer, const RunContext& context) {
+           Buffer& buffer, const RunContext& context, const bool rtl) {
   if (!buffer.prepare(count * MAX_LENGTH_FACTOR + MAX_LENGTH_EXTRA)) return false;
   buffer.partialContext = context.partial;
+  buffer.rtl = rtl;
   if (!count) return true;
   buffer.maxOps = std::max(static_cast<int>(count) * MAX_OPS_FACTOR, MAX_OPS_MIN);
 
@@ -186,7 +194,9 @@ bool shape(const Face& face, const Scale& scale, const Plan& plan, const uint32_
     buffer.info.push_back(g);
   }
 
-  if (plan.shaper != ShaperKind::Default) preprocessVowelConstraints(plan.script, buffer);
+  if (plan.shaper == ShaperKind::Indic || plan.shaper == ShaperKind::Use) {
+    preprocessVowelConstraints(plan.script, buffer);
+  }
   normalize(face, plan, buffer);
   if (!buffer.successful) return false;
 
@@ -194,6 +204,8 @@ bool shape(const Face& face, const Scale& scale, const Plan& plan, const uint32_
     indicSetupMasks(buffer);
   } else if (plan.shaper == ShaperKind::Use) {
     useSetupMasks(buffer);
+  } else if (plan.shaper == ShaperKind::Arabic) {
+    arabicSetupMasks(plan, buffer);
   }
 
   // Map to glyphs and set their properties (hb_ot_layout_substitute_start).

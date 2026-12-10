@@ -279,7 +279,7 @@ struct EpdFontData {
   /// stream written to `out` instead. Returns false to draw the text unshaped.
   /// Shares glyphMissCtx. nullptr for fonts without shaping data (all fonts
   /// zero-init this).
-  bool (*shapeHandler)(void* ctx, const char* utf8, std::string* out);
+  bool (*shapeHandler)(void* ctx, const char* utf8, std::string* out, bool rtl);
   const EpdBuiltinGlyph* builtinGlyphs = nullptr;
 
   // SD caches identify resident glyphs by their original addresses.

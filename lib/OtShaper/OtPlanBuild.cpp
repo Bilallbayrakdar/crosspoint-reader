@@ -171,11 +171,11 @@ namespace {
 // dnom and the private Harf/HARF/Buzz/BUZZ tags do nothing for Indic text;
 // they are requested because HarfBuzz requests them, which fixes the stage
 // and mask bit of every other feature.
-void collectDefaultFeatures(FeatureBuilder& b) {
+void collectDefaultFeatures(FeatureBuilder& b, const bool rtl) {
   b.enable(tag("rvrn"));
   b.pause(GSUB, Pause::None);
-  b.enable(tag("ltra"));
-  b.enable(tag("ltrm"));
+  b.enable(rtl ? tag("rtla") : tag("ltra"));
+  b.enable(rtl ? tag("rtlm") : tag("ltrm"));
   b.add(tag("frac"));
   b.add(tag("numr"));
   b.add(tag("dnom"));
@@ -278,6 +278,21 @@ void collectUseFeatures(FeatureBuilder& b) {
   }
 }
 
+// collect_features_arabic().
+void collectArabicFeatures(FeatureBuilder& b) {
+  b.enable(tag("stch"));
+  b.pause(GSUB, Pause::None);
+  b.enable(tag("ccmp"));
+  b.enable(tag("locl"));
+  b.pause(GSUB, Pause::None);
+  for (const uint32_t t : {tag("isol"), tag("fina"), tag("medi"), tag("init")}) b.add(t);
+  b.pause(GSUB, Pause::None);
+  b.enable(tag("rlig"));
+  b.enable(tag("calt"));
+  b.pause(GSUB, Pause::None);
+  b.enable(tag("mset"));
+}
+
 }  // namespace
 
 // hb_ot_map_builder_t::compile() for one script and language: which
@@ -298,13 +313,16 @@ class PlanBuilder {
     chooseShaper();
 
     FeatureBuilder b;
-    collectDefaultFeatures(b);
+    collectDefaultFeatures(b, plan_.script == Script::Arabic);
     if (plan_.shaper == ShaperKind::Indic) {
       b.isSimple = false;
       collectIndicFeatures(b);
     } else if (plan_.shaper == ShaperKind::Use) {
       b.isSimple = false;
       collectUseFeatures(b);
+    } else if (plan_.shaper == ShaperKind::Arabic) {
+      b.isSimple = false;
+      collectArabicFeatures(b);
     }
     collectCommonFeatures(b);
     if (plan_.shaper == ShaperKind::Indic) overrideIndicFeatures(b);
@@ -344,7 +362,9 @@ class PlanBuilder {
   // hb_ot_shaper_categorize().
   void chooseShaper() {
     const uint32_t chosen = plan_.chosenScript;
-    if (chosen == tag("DFLT") || chosen == tag("latn")) {
+    if (plan_.script == Script::Arabic) {
+      plan_.shaper = ShaperKind::Arabic;
+    } else if (chosen == tag("DFLT") || chosen == tag("latn")) {
       plan_.shaper = ShaperKind::Default;
     } else if (plan_.script == Script::Sinhala || (chosen & 0xFF) == '3') {
       plan_.shaper = ShaperKind::Use;

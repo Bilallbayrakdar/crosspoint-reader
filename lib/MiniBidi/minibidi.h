@@ -49,6 +49,7 @@ typedef struct {
   ucschar wc;
   uint16_t index;
   uint8_t joiners;
+  uint8_t level;
 } bidi_char;
 
 /* ── Bidi character classes (UAX #9) ────────────────────────────────── */

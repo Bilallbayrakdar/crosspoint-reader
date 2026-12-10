@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ArabicScripts.h>
 #include <IndicScripts.h>
 
 #include <cstddef>
@@ -69,17 +70,21 @@ class ComplexShaper {
   // do not cover stay text. Returns false (out unspecified) when the text has
   // no run to shape or the font could not be shaped with; the caller then
   // draws `utf8` as is.
-  bool shape(const char* utf8, std::string& out);
+  bool shape(const char* utf8, std::string& out, bool rtl = false);
 
   // Frees the face, its plans and loaded tables. They are rebuilt on demand.
   void release();
 
   // True when `utf8` may contain a run shape() would rewrite: a byte scan
-  // for the Indic blocks.
-  static bool containsComplexScript(const char* utf8) { return indic::containsIndic(utf8); }
+  // for the Indic and Arabic blocks.
+  static bool containsComplexScript(const char* utf8) {
+    return indic::containsIndic(utf8) || arabic::containsArabic(utf8);
+  }
   // containsComplexScript() for the UTF-8 sequence at `p`, for callers that
   // scan text for other things too.
-  static bool startsComplexScript(const unsigned char* p) { return indic::startsIndic(p); }
+  static bool startsComplexScript(const unsigned char* p) {
+    return indic::startsIndic(p) || arabic::startsArabic(p);
+  }
 
   // The language shaped text is written in (BCP 47, e.g. the book's
   // dc:language; empty = unknown). Fonts can draw a script differently per
@@ -136,10 +141,10 @@ class ComplexShaper {
   static void releaseEveryFaceLocked();
   // Whether this font's layout tables map `script`; Unknown when the face
   // cannot be built right now.
-  Coverage coverage(const indic::ScriptInfo& script);
+  Coverage coverage(size_t scriptIdx);
   // shape() without the layout memo's record of failures.
-  bool shapeRuns(const char* utf8, std::string& out);
-  bool appendShapedRun(const char* run, size_t length, const indic::ScriptInfo& script, std::string& out);
+  bool shapeRuns(const char* utf8, std::string& out, bool rtl);
+  bool appendShapedRun(const char* run, size_t length, size_t scriptIdx, bool rtl, std::string& out);
   void releaseLocked();
 
   BlobLoader blobLoader_ = nullptr;
@@ -166,7 +171,7 @@ class ComplexShaper {
   // so it survives release().
   uint16_t coverageChecked_ = 0;
   uint16_t coverageMask_ = 0;
-  static_assert(indic::SCRIPT_COUNT <= 16, "coverage bits");
+  static_assert(indic::SCRIPT_COUNT + 1 <= 16, "coverage bits");
 
   // Intrusive list of live shapers for releaseAll().
   ComplexShaper* prev_ = nullptr;

@@ -31,7 +31,7 @@ namespace ot {
 // (word-start 'init', lookahead rules, kerning), but their glyphs are dropped
 // from the result.
 bool shape(const Face& face, const Scale& scale, const Plan& plan, const uint32_t* codepoints, unsigned count,
-           Buffer& buffer, const RunContext& context = {});
+           Buffer& buffer, const RunContext& context = {}, bool rtl = false);
 
 // The longest run shape() can take without growing the buffer's reservation,
 // so without consulting the heap check.

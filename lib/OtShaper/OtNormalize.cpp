@@ -128,12 +128,13 @@ class Normalizer {
     const unsigned count = buffer_.len();
     if (!count) return;
     // The Indic shapers decompose everything (COMPOSED_DIACRITICS_NO_SHORT_
-    // CIRCUIT); the default shaper keeps characters the font maps.
-    const bool mightShortCircuit = plan_.shaper == ShaperKind::Default;
+    // CIRCUIT); the default and Arabic shapers keep characters the font maps.
+    const bool mightShortCircuit = plan_.shaper == ShaperKind::Default || plan_.shaper == ShaperKind::Arabic;
     const bool allSimple = decomposeAll(count, mightShortCircuit);
     if (!buffer_.successful || allSimple) return;
     reorderMarks();
     recompose();
+    if (plan_.shaper == ShaperKind::Arabic) arabicReorderMarks(buffer_);
   }
 
  private:
@@ -143,6 +144,7 @@ class Normalizer {
     if (plan_.shaper == ShaperKind::Indic && (ab == 0x0931 || ab == 0x09DC || ab == 0x09DD || ab == 0x0B94)) {
       return false;
     }
+    if (arabicDecompose(ab, a, b)) return true;
     for (const auto& d : ucd::DECOMPOSITIONS) {
       if (d.ab == ab) {
         *a = d.a;
@@ -155,12 +157,15 @@ class Normalizer {
 
   bool compose1(const uint32_t a, const uint32_t b, uint32_t* ab) const {
     // Split matras stay split: nothing composes onto a mark.
-    if (plan_.shaper != ShaperKind::Default && gc::isMark(charData(a).genCat)) return false;
+    if (plan_.shaper != ShaperKind::Default && plan_.shaper != ShaperKind::Arabic && gc::isMark(charData(a).genCat)) {
+      return false;
+    }
     // Bengali YYA is a composition exclusion the Indic shaper composes anyway.
     if (plan_.shaper == ShaperKind::Indic && a == 0x09AF && b == 0x09BC) {
       *ab = 0x09DF;
       return true;
     }
+    if (arabicCompose(a, b, ab)) return true;
     for (const auto& c : ucd::COMPOSITIONS) {
       if (c.a == a && c.b == b) {
         *ab = c.ab;
@@ -298,6 +303,8 @@ class Normalizer {
 }  // namespace
 
 CharData charData(const uint32_t cp) {
+  CharData arab;
+  if (arabicCharData(cp, &arab)) return arab;
   uint32_t packed;
   if (cp >= ucd::FIRST && cp <= ucd::LAST) {
     packed = ucd::PROPS[ucd::PROPS_INDEX[cp - ucd::FIRST]];

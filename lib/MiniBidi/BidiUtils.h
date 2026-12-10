@@ -25,6 +25,16 @@ bool isTransparentMark(uint32_t cp);
 // On failure (including workspace OOM), returns false and leaves out unchanged.
 bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel = -1);
 
+// Visual left-to-right run from UAX#9 do_bidi() without Presentation-Form
+// substitution, for OpenType Arabic shaping. When `shapeArabic` is true,
+// `text` is in logical order and should be shaped with direction `rtl`.
+struct VisualRun {
+  std::string text;
+  bool rtl = false;
+  bool shapeArabic = false;
+};
+bool computeVisualRuns(const char* utf8, int paragraphLevel, std::vector<VisualRun>& runs);
+
 // Returns false with empty visualOrder when no order is produced, including OOM.
 bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragraphIsRtl,
                             std::vector<uint16_t>& visualOrder);

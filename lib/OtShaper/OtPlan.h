@@ -14,7 +14,7 @@
 // Mirrors HarfBuzz's hb_ot_map_builder_t / hb_ot_shape_plan_t.
 namespace ot {
 
-enum class ShaperKind : uint8_t { Default, Indic, Use };
+enum class ShaperKind : uint8_t { Default, Indic, Use, Arabic };
 
 // Work done between GSUB stages (HarfBuzz pause callbacks).
 enum class Pause : uint8_t {
@@ -40,7 +40,8 @@ enum class Script : uint8_t {
   Telugu,
   Kannada,
   Malayalam,
-  Sinhala
+  Sinhala,
+  Arabic
 };
 
 // Most lookups a plan takes per table; fonts with more are not shaped.

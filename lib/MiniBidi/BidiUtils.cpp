@@ -7,6 +7,7 @@ extern "C" {
 #undef when
 #undef otherwise
 
+#include <ArabicScripts.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <Utf8.h>
@@ -198,6 +199,91 @@ bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel) {
     }
   }
   return true;
+}
+
+bool computeVisualRuns(const char* utf8, const int paragraphLevel, std::vector<VisualRun>& runs) {
+  if (!utf8 || !*utf8) return false;
+  const std::lock_guard<std::mutex> lock(bidiMutex);
+
+  auto* const workspace = getWorkspace();
+  if (!workspace) return false;
+  bidi_char* const line = workspace->line;
+  int count = 0;
+  auto* p = reinterpret_cast<const unsigned char*>(utf8);
+  while (*p) {
+    if (count >= BIDI_MAX_LINE) return false;
+    const uint32_t cp = utf8NextCodepoint(&p);
+    if (!cp || cp == REPLACEMENT_GLYPH) break;
+    line[count].origwc = line[count].wc = cp;
+    line[count].index = static_cast<uint16_t>(count);
+    line[count].joiners = 0;
+    line[count].level = 0;
+    count++;
+  }
+  if (!count) return false;
+
+  const bool autodir = (paragraphLevel < 0);
+  const int level = autodir ? 0 : (paragraphLevel & 1);
+  do_bidi(autodir, level, line, count);
+
+  const auto isArRunChar = [](const uint32_t cp) {
+    return arabic::isArabic(cp) || cp == 0x200C || cp == 0x200D || cp == 0x25CC;
+  };
+
+  runs.clear();
+  for (int i = 0; i < count;) {
+    const bool rtl = (line[i].level & 1) != 0;
+    const bool ar = isArRunChar(line[i].wc);
+    int end = i + 1;
+    while (end < count && ((line[end].level & 1) != 0) == rtl && isArRunChar(line[end].wc) == ar) end++;
+
+    bool hasArabic = false;
+    if (ar) {
+      for (int k = i; k < end; k++) {
+        if (arabic::isArabic(line[k].wc)) {
+          hasArabic = true;
+          break;
+        }
+      }
+    }
+
+    VisualRun run;
+    run.rtl = rtl;
+    run.shapeArabic = hasArabic;
+    if (hasArabic) {
+      if (rtl) {
+        for (int k = end - 1; k >= i; k--) utf8AppendCodepoint(line[k].wc, run.text);
+      } else {
+        for (int k = i; k < end; k++) utf8AppendCodepoint(line[k].wc, run.text);
+      }
+    } else {
+      for (int k = i; k < end; k++) {
+        const uint32_t cp = line[k].wc;
+        if (cp == 0x200C || cp == 0x200D) continue;
+        if (!isTransparentMark(cp)) {
+          utf8AppendCodepoint(cp, run.text);
+          continue;
+        }
+        int j = k;
+        while (j < end && (line[j].wc == 0x200C || line[j].wc == 0x200D || isTransparentMark(line[j].wc))) j++;
+        if (j < end && line[j].index < line[k].index) {
+          utf8AppendCodepoint(line[j].wc, run.text);
+          for (int m = j - 1; m >= k; m--) {
+            if (isTransparentMark(line[m].wc)) utf8AppendCodepoint(line[m].wc, run.text);
+          }
+          k = j;
+        } else {
+          for (int m = k; m < j; m++) {
+            if (isTransparentMark(line[m].wc)) utf8AppendCodepoint(line[m].wc, run.text);
+          }
+          k = j - 1;
+        }
+      }
+    }
+    if (!run.text.empty()) runs.push_back(std::move(run));
+    i = end;
+  }
+  return !runs.empty();
 }
 
 bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragraphIsRtl,

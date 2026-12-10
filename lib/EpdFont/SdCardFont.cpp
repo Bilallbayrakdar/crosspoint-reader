@@ -705,10 +705,10 @@ bool SdCardFont::loadShapingBlob(void* ctx, ComplexShaper::Blob* out) {
   return true;
 }
 
-bool SdCardFont::onShape(void* ctx, const char* utf8, std::string* out) {
+bool SdCardFont::onShape(void* ctx, const char* utf8, std::string* out, const bool rtl) {
   const auto* octx = static_cast<OverflowContext*>(ctx);
   ComplexShaper* shaper = octx->self->styleData(octx->styleIdx).shaper;
-  return shaper != nullptr && shaper->shape(utf8, *out);
+  return shaper != nullptr && shaper->shape(utf8, *out, rtl);
 }
 
 // --- Compute per-style file offsets from a base data offset ---

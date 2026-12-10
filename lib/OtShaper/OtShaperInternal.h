@@ -88,4 +88,11 @@ void useRecordRphf(const Plan& plan, Buffer& buffer);
 void useRecordPref(Buffer& buffer);
 void useReorder(const Face& face, Buffer& buffer);
 
+// The Arabic shaper (OtArabic.cpp).
+bool arabicCharData(uint32_t cp, CharData* out);
+bool arabicDecompose(uint32_t ab, uint32_t* a, uint32_t* b);
+bool arabicCompose(uint32_t a, uint32_t b, uint32_t* ab);
+void arabicReorderMarks(Buffer& buffer);
+void arabicSetupMasks(const Plan& plan, Buffer& buffer);
+
 }  // namespace ot

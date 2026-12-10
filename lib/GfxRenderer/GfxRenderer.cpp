@@ -961,10 +961,49 @@ VisualText resolveComplexText(const char* text, std::string& visualBuffer, const
     }
   }
   std::string rewritten;
-  const bool shaped = canShape && shapingFont->shapeHandler(shapingFont->glyphMissCtx, text, &rewritten);
+  const bool shaped = canShape && shapingFont->shapeHandler(shapingFont->glyphMissCtx, text, &rewritten, false);
   if (!shaped && !indicReorderForDisplay(text, rewritten)) return {text, false};
   visualBuffer.swap(rewritten);
   return {visualBuffer.c_str(), shaped};
+}
+
+VisualText resolveArabicOtText(const char* text, std::string& visualBuffer, const BidiUtils::BidiBaseDir baseDir,
+                               const EpdFontFamily* font, const EpdFontFamily::Style style) {
+  const auto* shapingFont = font ? font->getData(style) : nullptr;
+  if (!shapingFont || !shapingFont->shapeHandler) return {nullptr, false};
+  if (font->hasGlyphFallback()) {
+    const EpdFont face(shapingFont);
+    auto* cursor = reinterpret_cast<const uint8_t*>(text);
+    while (const uint32_t cp = utf8NextCodepoint(&cursor)) {
+      if (arabic::isArabic(cp) && !face.hasCodepoint(cp)) return {nullptr, false};
+    }
+  }
+  std::vector<BidiUtils::VisualRun> runs;
+  if (!BidiUtils::computeVisualRuns(text, static_cast<int>(baseDir), runs)) return {nullptr, false};
+  std::string out;
+  out.reserve(strlen(text) * 4);
+  bool shapedAny = false;
+  std::string chunk;
+  for (const auto& run : runs) {
+    if (run.shapeArabic) {
+      chunk.clear();
+      if (!shapingFont->shapeHandler(shapingFont->glyphMissCtx, run.text.c_str(), &chunk, run.rtl)) {
+        return {nullptr, false};
+      }
+      out.append(chunk);
+      shapedAny = true;
+    } else if (indic::containsIndic(run.text.c_str())) {
+      std::string indBuf;
+      const VisualText vt = resolveComplexText(run.text.c_str(), indBuf, font, style);
+      out.append(vt.text);
+      shapedAny = shapedAny || vt.shaped;
+    } else {
+      out.append(run.text);
+    }
+  }
+  if (!shapedAny) return {nullptr, false};
+  visualBuffer.swap(out);
+  return {visualBuffer.c_str(), true};
 }
 
 VisualText resolveVisualText(const char* text, std::string& visualBuffer, const BidiUtils::BidiBaseDir baseDir,
@@ -973,10 +1012,16 @@ VisualText resolveVisualText(const char* text, std::string& visualBuffer, const 
   if (!text || *text == '\0') return {text, false};
   // Bidi reorders and mirrors codepoints but adds none from these ranges.
   const Utf8TextScan scan = utf8ScanText(text);
+  const char* input = scan.tokenPlanes ? replaceTokenPlanes(text, visualBuffer) : text;
+  if (scan.arabic) {
+    const auto it = fonts.find(fontId);
+    const VisualText otArabic =
+        resolveArabicOtText(input, visualBuffer, baseDir, it == fonts.end() ? nullptr : &it->second, style);
+    if (otArabic.text != nullptr) return otArabic;
+  }
   const char* plain =
-      scan.rtl || baseDir == BidiUtils::BidiBaseDir::RTL ? resolveBidiText(text, visualBuffer, baseDir) : text;
-  if (scan.tokenPlanes) plain = replaceTokenPlanes(plain, visualBuffer);
-  if (!scan.complexScript) return {plain, false};
+      scan.rtl || baseDir == BidiUtils::BidiBaseDir::RTL ? resolveBidiText(input, visualBuffer, baseDir) : input;
+  if (!scan.complexScript || !indic::containsIndic(plain)) return {plain, false};
   const auto it = fonts.find(fontId);
   return resolveComplexText(plain, visualBuffer, it == fonts.end() ? nullptr : &it->second, style);
 }
@@ -2544,9 +2589,16 @@ bool GfxRenderer::resolveForDisplay(const int fontId, const char* text, const Ep
     // not draw never shapes, so it needs no form.
     if (font == nullptr || font->shapeHandler == nullptr) return false;
     const auto* p = reinterpret_cast<const unsigned char*>(text);
-    const indic::ScriptInfo* script = nullptr;
-    while (script == nullptr && *p) script = indic::scriptOf(utf8NextCodepoint(&p));
-    if (script == nullptr || !fontIt->second.hasCodepoint(script->probe, style)) return false;
+    uint32_t probe = 0;
+    while (probe == 0 && *p) {
+      const uint32_t cp = utf8NextCodepoint(&p);
+      if (const indic::ScriptInfo* script = indic::scriptOf(cp)) {
+        probe = script->probe;
+      } else if (arabic::isArabic(cp)) {
+        probe = arabic::PROBE;
+      }
+    }
+    if (probe == 0 || !fontIt->second.hasCodepoint(probe, style)) return false;
     visual = text;
   }
   out.swap(visual);
@@ -2699,8 +2751,13 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
   std::string visual;
   const Utf8TextScan scan = utf8ScanText(text);
   if (scan.tokenPlanes) text = replaceTokenPlanes(text, visual);
-  const VisualText visualText =
-      scan.complexScript ? resolveComplexText(text, visual, &font, style) : VisualText{text, false};
+  VisualText visualText{text, false};
+  if (scan.arabic) {
+    visualText = resolveArabicOtText(text, visual, BidiUtils::BidiBaseDir::AUTO, &font, style);
+    if (visualText.text == nullptr) visualText = {text, false};
+  } else if (scan.complexScript) {
+    visualText = resolveComplexText(text, visual, &font, style);
+  }
   text = visualText.text;
   // Redirected to the SD fallback: batch-load the string's glyphs so the draw
   // loop below doesn't fault them in one SD read at a time (#2725).

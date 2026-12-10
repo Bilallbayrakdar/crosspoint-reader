@@ -172,7 +172,7 @@ class TtfEpdFont {
   static const uint8_t* bitmapThunk(void* ctx, const EpdGlyph* glyph);
   static bool coverageThunk(void* ctx, uint32_t codepoint);
   static int8_t kernThunk(void* ctx, uint32_t leftCp, uint32_t rightCp);
-  static bool shapeThunk(void* ctx, const char* utf8, std::string* out);
+  static bool shapeThunk(void* ctx, const char* utf8, std::string* out, bool rtl);
   // ComplexShaper::AdvanceSource over a Face (ctx = Face*).
   static int32_t advanceThunk(void* ctx, uint32_t glyph);
   // ComplexShaper::TableLoader over a Source (ctx = const Source*).

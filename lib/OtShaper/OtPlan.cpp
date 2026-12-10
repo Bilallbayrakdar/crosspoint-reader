@@ -14,6 +14,7 @@ constexpr uint32_t SCRIPT_TAGS[][3] = {
     {tag("ory3"), tag("ory2"), tag("orya")}, {tag("tml3"), tag("tml2"), tag("taml")},
     {tag("tel3"), tag("tel2"), tag("telu")}, {tag("knd3"), tag("knd2"), tag("knda")},
     {tag("mlm3"), tag("mlm2"), tag("mlym")}, {tag("sinh"), 0, 0},
+    {tag("arab"), 0, 0},
 };
 
 // Binary search in a RecordList (count, then tag + offset records), as
@@ -117,7 +118,7 @@ bool Plan::read(const Face& face, const Script s, const uint32_t* languageTags) 
       body = compiled.at(compiled.u32(record + 10));
     }
   }
-  if (body.empty() || body.u8(4) > static_cast<uint8_t>(ShaperKind::Use)) return false;
+  if (body.empty() || body.u8(4) > static_cast<uint8_t>(ShaperKind::Arabic)) return false;
   // INDIC_CONFIGS has no entry for Sinhala, which shapes with USE.
   if (body.u8(4) == static_cast<uint8_t>(ShaperKind::Indic) &&
       static_cast<unsigned>(s) >= sizeof(INDIC_CONFIGS) / sizeof(INDIC_CONFIGS[0])) {

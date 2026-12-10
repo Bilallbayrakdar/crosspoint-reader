@@ -656,7 +656,7 @@ int8_t TtfEpdFont::kernThunk(void* ctx, const uint32_t leftCp, const uint32_t ri
   Face* f = static_cast<Face*>(ctx);
   return f->owner->faultKern(*f, leftCp, rightCp);
 }
-bool TtfEpdFont::shapeThunk(void* ctx, const char* utf8, std::string* out) {
+bool TtfEpdFont::shapeThunk(void* ctx, const char* utf8, std::string* out, const bool rtl) {
   Face* f = static_cast<Face*>(ctx);
   TtfEpdFont* owner = f->owner;
   const uint8_t src = f->srcIndex;
@@ -668,14 +668,16 @@ bool TtfEpdFont::shapeThunk(void* ctx, const char* utf8, std::string* out) {
     if (!probe->inited || (owner->master_ && !owner->master_->faces_[probe - owner->faces_].ready))
       owner->initFace(*probe);
     if (!probe->ready) return false;
-    const bool drawsIndic = std::any_of(std::begin(indic::SCRIPTS), std::end(indic::SCRIPTS),
-                                        [probe](const indic::ScriptInfo& s) { return probe->ft->hasGlyph(s.probe); });
-    owner->shapingCoverage_[src] = drawsIndic ? 1 : 2;
+    const bool drawsShaped =
+        probe->ft->hasGlyph(arabic::PROBE) ||
+        std::any_of(std::begin(indic::SCRIPTS), std::end(indic::SCRIPTS),
+                    [probe](const indic::ScriptInfo& s) { return probe->ft->hasGlyph(s.probe); });
+    owner->shapingCoverage_[src] = drawsShaped ? 1 : 2;
   }
   if (owner->shapingCoverage_[src] != 1) return false;
   // A failed init frees memory, which releases shaping state: never inside shape().
   if (!f->inited || (owner->master_ && !owner->master_->faces_[f - owner->faces_].ready)) owner->initFace(*f);
-  return owner->shapers_[f - owner->faces_].shape(utf8, *out);
+  return owner->shapers_[f - owner->faces_].shape(utf8, *out, rtl);
 }
 
 int32_t TtfEpdFont::advanceThunk(void* ctx, const uint32_t glyph) {
